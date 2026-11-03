@@ -17,7 +17,7 @@ function asciiQuotes(text: string): string {
  */
 export function normalize(text: string): string {
   return asciiQuotes(text)
-    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, '$1')
+    .replace(/!?\[([^[\]]*)\]\([^)\s]*\)/g, '$1')
     .replace(/[*_`~]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
