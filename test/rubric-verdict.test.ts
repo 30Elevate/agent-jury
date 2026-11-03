@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRubric, slug } from '../src/rubric.ts';
-import { extractJson, validateVerdict } from '../src/verdict.ts';
-import { checkEvidence } from '../src/evidence.ts';
+import { extractJson, NO_REASON, validateVerdict } from '../src/verdict.ts';
+import { checkEvidence, quotedFragments } from '../src/evidence.ts';
+import { decodeText } from '../src/store.ts';
 import { rubric } from './helpers.ts';
 
 test('parseRubric: title, explicit ids, slug ids, prose ignored', () => {
@@ -66,13 +67,22 @@ test('validateVerdict: normalizes round, judge, id and result casing', () => {
   assert.deepEqual(verdict.criteria.map((c) => c.id), ['correct', 'complete', 'clear']);
 });
 
-test('validateVerdict: rejects wrong round, wrong judge, unknown or missing criteria, bad result, empty reason', () => {
+test('validateVerdict: rejects wrong round, wrong judge, unknown or missing criteria, bad result, a FAIL without a reason', () => {
   assert.throws(() => validateVerdict({ ...ok, round: 2 }, rubric, { round: 1, judge: 'A' }), /round 2/);
   assert.throws(() => validateVerdict(ok, rubric, { round: 1, judge: 'B' }), /judge "A"/);
   assert.throws(() => validateVerdict({ ...ok, criteria: [...ok.criteria, { id: 'extra', result: 'PASS', reason: 'x' }] }, rubric, { round: 1, judge: 'A' }), /not in the rubric/);
   assert.throws(() => validateVerdict({ ...ok, criteria: ok.criteria.slice(1) }, rubric, { round: 1, judge: 'A' }), /did not assess: correct/);
   assert.throws(() => validateVerdict({ ...ok, criteria: [{ ...ok.criteria[0], result: 'MAYBE' }, ...ok.criteria.slice(1)] }, rubric, { round: 1, judge: 'A' }), /PASS or FAIL/);
-  assert.throws(() => validateVerdict({ ...ok, criteria: [{ ...ok.criteria[0], reason: '' }, ...ok.criteria.slice(1)] }, rubric, { round: 1, judge: 'A' }), /reason/);
+  assert.throws(() => validateVerdict({ ...ok, criteria: [{ ...ok.criteria[0], result: 'FAIL', reason: '' }, ...ok.criteria.slice(1)] }, rubric, { round: 1, judge: 'A' }), /FAIL needs a "reason"/);
+});
+
+test('validateVerdict: a PASS without a reason is accepted with a warning, not rejected', () => {
+  const { reason: _drop, ...noReason } = ok.criteria[0];
+  const { verdict, warnings } = validateVerdict({ ...ok, criteria: [noReason, { ...ok.criteria[1], reason: '  ' }, ok.criteria[2]] }, rubric, { round: 1, judge: 'A' });
+  assert.equal(verdict.verdict, 'PASS');
+  assert.equal(verdict.criteria[0].reason, NO_REASON);
+  assert.equal(verdict.criteria[1].reason, NO_REASON);
+  assert.equal(warnings.filter((w) => w.includes('passed without a "reason"')).length, 2);
 });
 
 test('validateVerdict: a FAIL without a fix warns; a top-level "fixes" list becomes optional notes; non-string fields warn', () => {
@@ -117,5 +127,46 @@ test('extractJson prefers the block that holds criteria; escape codes and non-st
   const esc = { ...ok, criteria: [{ ...ok.criteria[0], reason: '\u001b[31mred\u001b[0m ok' }, ...ok.criteria.slice(1)] };
   assert.equal(validateVerdict(esc, rubric, { round: 1, judge: 'A' }).verdict.criteria[0].reason, 'red ok');
   assert.throws(() => validateVerdict({ ...ok, criteria: [{ ...ok.criteria[0], id: ['correct'] }, ...ok.criteria.slice(1)] }, rubric, { round: 1, judge: 'A' }), /string "id"/);
-  assert.throws(() => validateVerdict({ ...ok, criteria: [{ ...ok.criteria[0], reason: { x: 1 } }, ...ok.criteria.slice(1)] }, rubric, { round: 1, judge: 'A' }), /reason/);
+  assert.throws(() => validateVerdict({ ...ok, criteria: [{ ...ok.criteria[0], result: 'FAIL', reason: { x: 1 } }, ...ok.criteria.slice(1)] }, rubric, { round: 1, judge: 'A' }), /reason/);
+});
+
+test('extractJson: two bare objects without code fences (schema echo, then the answer)', () => {
+  const answer = { round: 1, judge: 'A', criteria: [{ id: 'a', result: 'PASS', reason: 'uses {braces} and "quotes" in a string' }] };
+  const text = `Schema: {"round": 1, "judge": "A", "note": "echo"}\n\nAnswer:\n${JSON.stringify(answer, null, 2)}\nDone.`;
+  assert.deepEqual(extractJson(text), answer);
+  // an unparsable echo of the schema in front of the answer
+  assert.deepEqual(extractJson(`{ "round": <number>, "criteria": [...] }\n${JSON.stringify(answer)}`), answer);
+});
+
+test('quotedFragments: apostrophes are not quote marks; single quotes at word boundaries are', () => {
+  assert.deepEqual(quotedFragments(`The author's claim "requires Node 20 or newer" isn't true`), ['requires Node 20 or newer']);
+  assert.deepEqual(quotedFragments('The author’s claim “requires Node 20” isn’t true'), ['requires Node 20']);
+  assert.deepEqual(quotedFragments(`it says 'the judge's reply is final' here`), ["the judge's reply is final"]);
+  assert.deepEqual(quotedFragments(`doesn't, can't, won't`), []);
+});
+
+test('checkEvidence: apostrophes around a quote, Markdown in the artifact, and a quote shortened with an ellipsis', () => {
+  const artifact = 'agent-jury requires Node 22.18 or newer.\n\nIt **never calls a model** on its own. See [the protocol](docs/protocol.md) for the rules.\n\nThe CLI has five commands: init, prompt, record, merge and status.\n';
+  // apostrophes before and after the quoted fragment
+  assert.equal(checkEvidence(`The author's claim "requires Node 22.18 or newer" isn't backed by the draft`, artifact).ok, true);
+  assert.equal(checkEvidence(`The author's claim "requires Node 20 or newer" isn't true`, artifact).ok, false);
+  // the judge quoted the rendered text, the artifact has Markdown
+  assert.equal(checkEvidence('"It never calls a model on its own"', artifact).ok, true);
+  assert.equal(checkEvidence('"See the protocol for the rules"', artifact).ok, true);
+  // ellipsis: parts in order, the longest part long enough on its own
+  assert.equal(checkEvidence('"requires Node 22.18 ... five commands"', artifact).ok, true);
+  assert.equal(checkEvidence('"requires Node 22.18 … five commands"', artifact).ok, true);
+  assert.equal(checkEvidence('"five commands ... requires Node 22.18"', artifact).ok, false);
+  assert.equal(checkEvidence('"requires Node 22.18 ... six commands"', artifact).ok, false);
+  assert.equal(checkEvidence('"Node ... model ... init"', artifact).ok, false);
+});
+
+test('decodeText: UTF-8, UTF-8 with a byte order mark, UTF-16LE and UTF-16BE (with and without a mark)', () => {
+  const text = '{"reason": "Zażółć gęślą jaźń"}';
+  const le = Buffer.from(text, 'utf16le');
+  assert.equal(decodeText(Buffer.from(text, 'utf8')), text);
+  assert.equal(decodeText(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')])), text);
+  assert.equal(decodeText(Buffer.concat([Buffer.from([0xff, 0xfe]), le])), text);
+  assert.equal(decodeText(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(le).swap16()])), text);
+  assert.equal(decodeText(le), text);
 });

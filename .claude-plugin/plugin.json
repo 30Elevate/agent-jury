@@ -1,7 +1,7 @@
 {
   "name": "agent-jury",
   "displayName": "agent-jury",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A review loop that ends. A fresh judge each round, a bar that does not rise between rounds, two independent verdicts at the end, and DISPUTED handed to a human. Skill plus a dependency-free TypeScript CLI.",
   "author": {
     "name": "30Elevate",

@@ -4,6 +4,9 @@
 
 **A review loop that ends.**
 
+For people who build with coding agents: Claude Code, Codex, Gemini CLI.
+
+[![test](https://github.com/30Elevate/agent-jury/actions/workflows/test.yml/badge.svg)](https://github.com/30Elevate/agent-jury/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3B82F6)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D%2022.18-0F172A)](#install)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-3B82F6)](package.json)
@@ -58,17 +61,23 @@ Then `/agent-jury:agent-jury` in any project.
 npx skills add 30Elevate/agent-jury
 ```
 
-The skill folder carries its own copy of the CLI, so it works on its own; the install
-prints where it put the folder (for example `.claude/skills/agent-jury`). Then ask your
-agent to run agent-jury on a file; the skill tells it the rest. Both agent paths run
-the CLI with Node 22.18 or newer, like the global install below.
+The files go to `.agents/skills/agent-jury/` in your project, and each agent you pick
+gets a link to that folder in its own skills folder (for example `.claude/skills/agent-jury`;
+on Windows the link is a directory junction). Without an interactive terminal to pick
+in, the installer may link it for every agent it knows. It also writes `skills-lock.json`
+in the project root: the `skills` tool's record of what it installed, not part of
+agent-jury. The skill folder carries its own copy of the CLI, so it works on its own.
+Then ask your agent to run agent-jury on a file; the skill tells it the rest. Both agent
+paths run the CLI with Node 22.18 or newer, like the global install below.
 
 **Just the CLI** (Node 22.18 or newer, no build step):
 
 ```bash
 npm install -g github:30Elevate/agent-jury
-agent-jury --help
+agent-jury --version
 ```
+
+To pin a release, add its tag: `npm install -g github:30Elevate/agent-jury#v0.2.0`.
 
 **No shell at all** (ChatGPT, Claude.ai, Gemini in a browser): [USE-ANYWHERE.md](USE-ANYWHERE.md)
 is the same protocol with the bookkeeping done by hand.
@@ -118,14 +127,26 @@ agent-jury merge notes
 ```
 
 The `#` lines are abridged; the CLI also says what to run next after `init`, `record`
-and `merge`. Pass the judge's reply with `--file` rather than a pipe: on Windows, piping
-through PowerShell can mangle non-ASCII text, and the CLI warns when that happened.
+and `merge`. `agent-jury status notes` shows the rounds so far (`--json` for a script).
+Pass the judge's reply with `--file` rather than a pipe: on Windows, piping through
+PowerShell can mangle non-ASCII text, and the CLI warns when that happened. A reply file
+saved as UTF-8 or UTF-16 is read either way. Windows PowerShell 5.1 writes UTF-16 with
+`>`; if your judge cannot read such a `prompt.md`, use
+`agent-jury prompt notes | Out-File -Encoding utf8 prompt.md`.
+
+`prompt` saves a copy of the artifact as the judge gets it, and `record` checks the
+judge's quotes against that copy. So you can start fixing the file before you record the
+reply; `record` tells you that the file changed.
 
 `agent-jury` above is the global install. After `npx skills add` the same tool is
-`node <skill folder>/scripts/cli.ts`; from a clone it is `node src/cli.ts`.
+`node .agents/skills/agent-jury/scripts/cli.ts`; from a clone it is `node src/cli.ts`.
+The CLI's hints use the form you started it with.
 
 Exit codes are the protocol: `0` PASS, `2` fix and go again, `5` judge B still needed,
-`3` DISPUTED, `4` round limit reached, `1` bad input. The run's files live in
+`3` DISPUTED, `4` round limit reached, `1` bad input. These are `merge`'s codes. `record`
+exits `0` when the judge passed and `2` when it gave NEEDS_WORK (so a script with
+`set -e` stops there), `1` when it rejected the reply; the run moves on only with
+`merge`. The run's files live in
 `.agent-jury/<run>/` (add it to `.gitignore`). Paths are stored relative to the folder
 you ran the command in (or `--dir`), so a run folder can be shared without exposing your
 file system; a file outside that folder is stored as an absolute path.
@@ -135,7 +156,8 @@ file system; a file outside that folder is stored as an absolute path.
 **1. Anti-ratchet.** From round 2 on, the judge receives last round's objections and the
 list of criteria that passed. It may fail a criterion that passed before **only with
 evidence the tool can find**: `record` looks for the judge's quote (at least 12
-characters) in the artifact. A line number or a single word is not evidence. An
+characters) in the artifact as that judge was given it. A line number or a single word
+is not evidence. An
 objection with no quote the tool can find is moved to the `optional` list (notes for the
 author that do not block, see rule 2), the
 criterion stays PASS, and `record` prints what it blocked and why. The bar does not rise
@@ -149,12 +171,12 @@ into the rubric before the run, not into the verdict during it.
 **3. Two independent judges, merged without a third.** When judge A passes, judge B sees
 the same artifact in a fresh context, ideally a different model, without A's verdict for
 this round (from round 2 on it sees the previous round's objections, as every judge
-does). The CLI merges per criterion:
+does). Judge B runs only after judge A passed every criterion, so the merge compares
+B's call with A's PASS, per criterion:
 
 | Judge A | Judge B | Result |
 |---|---|---|
 | PASS | PASS | PASS |
-| FAIL | FAIL | FAIL |
 | PASS | FAIL, quote found in the artifact | FAIL, the author can check the quote |
 | PASS | FAIL, no evidence the tool can find | **DISPUTED**, a human decides |
 
@@ -206,5 +228,7 @@ objections recorded as FAIL without the rule, zero with it.
 
 MIT. Built by [30Elevate](https://30elevate.com), an AI agency for small and medium
 businesses. If this loop saves you a round, say so in an issue; if it did not end, open
-one with the run folder attached (it holds your rubric, the judges' replies and the
-artifact's path and hash, nothing else from your machine).
+one with the run folder attached. It holds your rubric, the judges' replies, the
+artifact's path and hash, and the copies of the artifact the judges were given (the
+`artifact-*.txt` files); nothing else from your machine. Check those copies before you
+share the folder.

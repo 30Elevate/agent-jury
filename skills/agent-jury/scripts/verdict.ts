@@ -1,9 +1,34 @@
 import type { CriterionVerdict, JudgeId, JudgeVerdict, Rubric } from './types.ts';
 
+/** Every top-level `{...}` span in the text, with braces inside JSON strings ignored. */
+function braceSpans(text: string): string[] {
+  const spans: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && depth > 0) inString = true;
+    else if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) spans.push(text.slice(start, i + 1));
+    }
+  }
+  return spans;
+}
+
 /**
- * Pull the JSON object out of a judge's reply: any fenced block, bare JSON, or the outermost braces.
- * When several objects parse (a judge that echoed the schema, then answered), the first one with a
- * "criteria" list wins.
+ * Pull the JSON object out of a judge's reply: any fenced block, bare JSON, the outermost braces,
+ * or each top-level object on its own. When several objects parse (a judge that echoed the schema,
+ * then answered, with or without code fences), the first one with a "criteria" list wins.
  */
 export function extractJson(text: string): unknown {
   const candidates: string[] = [];
@@ -14,6 +39,7 @@ export function extractJson(text: string): unknown {
   const first = text.indexOf('{');
   const last = text.lastIndexOf('}');
   if (first !== -1 && last > first) candidates.push(text.slice(first, last + 1));
+  candidates.push(...braceSpans(text));
   const parsedObjects: Record<string, unknown>[] = [];
   for (const c of candidates) {
     try {
@@ -44,6 +70,9 @@ export interface ValidatedVerdict {
   verdict: JudgeVerdict;
   warnings: string[];
 }
+
+/** Stands in for the reason of a PASS that came without one. */
+export const NO_REASON = '(no reason given)';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -108,8 +137,13 @@ export function validateVerdict(input: unknown, rubric: Rubric, expected: Expect
     seen.add(id);
     const result = String(item.result ?? '').trim().toUpperCase();
     if (result !== 'PASS' && result !== 'FAIL') throw new Error(`Criterion "${id}": result must be PASS or FAIL.`);
-    const reason = typeof item.reason === 'string' ? clean(item.reason).trim() : '';
-    if (!reason) throw new Error(`Criterion "${id}": "reason" is required (one sentence).`);
+    let reason = typeof item.reason === 'string' ? clean(item.reason).trim() : '';
+    if (!reason) {
+      // A FAIL without a reason gives the author nothing to check; a PASS without one costs nothing.
+      if (result === 'FAIL') throw new Error(`Criterion "${id}": a FAIL needs a "reason" (one sentence).`);
+      warnings.push(`Criterion "${id}" passed without a "reason"; recorded as "${NO_REASON}".`);
+      reason = NO_REASON;
+    }
     const c: CriterionVerdict = { id, result, reason };
     const evidence = asText(item.evidence, `criteria[${id}].evidence`, warnings);
     if (evidence) c.evidence = evidence;

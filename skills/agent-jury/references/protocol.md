@@ -16,13 +16,16 @@ would not. agent-jury addresses both.
 From round 2 on, the judge receives the objections from the previous round and the list
 of criteria that passed. A judge may fail a criterion that previously passed **only with
 evidence the CLI can find in the artifact**. `record` takes the judge's `evidence`,
-looks for the quoted fragment in the artifact (whitespace and quote marks normalized),
-and marks it verified or not. Without verified evidence the objection is recorded under
+looks for the quoted fragment in the artifact as that judge was given it (the copy
+`prompt` saved; whitespace, quote marks and Markdown emphasis normalized; a quote
+shortened with `...` matches when its parts appear in order), and marks it verified or
+not. Without verified evidence the objection is recorded under
 `optional`, the criterion stays PASS, and the verdict is recomputed. The CLI does this in
 code, not by asking the model nicely.
 
 What counts as evidence: a quote from the artifact in double quotes, at least 12
-characters long. What does not: a line number on its own, a single word, "could be
+characters long (single quotes and backticks work too; an apostrophe as in "isn't" is not
+a quote mark). What does not: a line number on its own, a single word, "could be
 clearer", "I would add", "feels long", a quote from another file, a placeholder like
 "n/a".
 
@@ -40,13 +43,12 @@ it into the rubric before the run, not into the verdict during it.
 
 The loop runs with one judge (A). When A passes, a second judge (B) sees the same
 artifact in a fresh context, ideally a different model. The CLI refuses to record B until
-A has passed in the current round. It then merges the two verdicts per criterion without
-a third model:
+A has passed in the current round, so judge A's side of the merge is PASS on every
+criterion. It then merges the two verdicts per criterion without a third model:
 
 | Judge A | Judge B | Criterion | Why |
 |---|---|---|---|
 | PASS | PASS | PASS | agreement |
-| FAIL | FAIL | FAIL | agreement |
 | PASS | FAIL, evidence verified | FAIL | the author can check the quote |
 | PASS | FAIL, evidence not verified | DISPUTED | nobody can check it; a human decides |
 
@@ -59,8 +61,9 @@ that passed in the previous round is blocked for B too. So a DISPUTED verdict ca
 arise on a criterion that is in play: in round 1, or on a criterion under objection from
 the previous round.
 
-If the artifact file changes between recording A and recording B, `merge` warns: the two
-judges saw different versions.
+If judges A and B were given different versions of the artifact, `merge` warns. If the
+file changes between `prompt` and `record`, `record` says so and checks the quotes
+against the version the judge was given.
 
 ## Stop conditions
 
@@ -111,14 +114,16 @@ One fenced JSON block. Every FAIL carries its own `evidence` and `fix`:
 The CLI derives the verdict from the criteria (any FAIL = NEEDS_WORK) and warns when the
 judge's own `verdict` disagrees. Every rubric criterion must be present exactly once.
 `fix` says what to change and where, for that criterion; a FAIL without a fix is accepted
-with a warning. `optional` holds anything that does not block. A top-level `fixes` list
+with a warning. A FAIL needs a `reason`; a PASS without one is accepted with a warning. `optional` holds anything that does not block. A top-level `fixes` list
 is not tied to any criterion, so the CLI keeps it as optional notes.
 
 ## The judge prompt
 
 `jury prompt` prints it. In short:
 
-1. You are judge A or B, round N of M. You see only the rubric and the artifact.
+1. You are judge A or B, round N of M. You see only the rubric and the artifact. Do not
+   open files, run commands or use tools (with `--path-only`: read the one named file and
+   nothing else).
 2. Assess every criterion PASS or FAIL with one sentence. Check facts in the artifact,
    never from memory.
 3. Only correctness gaps and unmet criteria block. Style goes to `optional`.
@@ -140,6 +145,7 @@ artifact.
 ```
 .agent-jury/<run>/
   state.json                run, rubric, round, closed, history (paths relative to the parent of .agent-jury)
+  round-1/artifact-A.txt    the artifact as `prompt` gave it to judge A; quotes are checked against it
   round-1/judge-A.raw.json  the judge's reply as received
   round-1/judge-A.json      the reply after validation, evidence check and the anti-ratchet rule
   round-1/merge.json        the merged round

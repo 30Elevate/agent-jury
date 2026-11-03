@@ -4,7 +4,7 @@
 //
 // Edit the files at the repo root, never the copies under skills/agent-jury/.
 //   node scripts/sync-skills.mjs          write the copies
-//   node scripts/sync-skills.mjs --check  exit 1 if any copy is out of date
+//   node scripts/sync-skills.mjs --check  exit 1 if any copy is out of date or the versions differ
 
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -43,10 +43,25 @@ for (const [from, to] of pairs) {
   }
 }
 
+// One version everywhere: package.json, the plugin manifest, the CLI's --version and the
+// newest CHANGELOG entry. Copying cannot fix a mismatch, so both modes report it.
+const versions = {
+  'package.json': JSON.parse(text(join(root, 'package.json'))).version,
+  '.claude-plugin/plugin.json': JSON.parse(text(join(root, '.claude-plugin/plugin.json'))).version,
+  'src/cli.ts (VERSION)': /export const VERSION = '([^']+)'/.exec(text(join(root, 'src/cli.ts')))?.[1],
+  'CHANGELOG.md (newest entry)': /^## (\S+)/m.exec(text(join(root, 'CHANGELOG.md')))?.[1],
+};
+const versionMismatch = new Set(Object.values(versions)).size !== 1;
+if (versionMismatch) {
+  console.error('Versions differ:\n' + Object.entries(versions).map(([file, v]) => `  ${file}: ${v ?? '(not found)'}`).join('\n'));
+}
+
 if (check) {
   if (problems.length) {
     console.error('Copies out of date:\n  ' + problems.join('\n  ') + '\nRun: node scripts/sync-skills.mjs');
-    process.exit(1);
   }
-  console.log(`All ${pairs.length} copies are up to date.`);
+  if (problems.length || versionMismatch) process.exit(1);
+  console.log(`All ${pairs.length} copies are up to date. Version ${versions['package.json']} everywhere.`);
+} else if (versionMismatch) {
+  process.exit(1);
 }

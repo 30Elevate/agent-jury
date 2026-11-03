@@ -26,7 +26,7 @@ export interface CriterionVerdict {
   reason: string;
   evidence?: string;
   fix?: string;
-  /** Set by `record`: whether `evidence` was found in the artifact. */
+  /** Set by `record`: whether `evidence` was found in the artifact the judge saw. */
   evidenceVerified?: boolean;
 }
 
@@ -38,7 +38,11 @@ export interface JudgeVerdict {
   criteria: CriterionVerdict[];
   /** Style and taste. Never changes the verdict. */
   optional: string[];
-  /** Set by `record`: sha256 of the artifact the judge saw. */
+  /**
+   * Set by `record`: sha256 of the artifact text the evidence was checked against. That is the
+   * copy `prompt` saved for this judge (the version the judge saw), or the file as it was at
+   * `record` time when there is no copy (the prompt was not made with `prompt`).
+   */
   artifactSha256?: string;
 }
 

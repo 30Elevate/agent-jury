@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRubric } from './rubric.ts';
 import { extractJson, validateVerdict } from './verdict.ts';
@@ -13,8 +13,10 @@ import { applyRatchet } from './ratchet.ts';
 import { mergeRound, priorStateFrom } from './merge.ts';
 import { buildJudgePrompt } from './prompt.ts';
 import {
+  decodeText,
   loadJudge,
   loadMerge,
+  loadSnapshot,
   loadState,
   readText,
   removeJudge,
@@ -23,8 +25,10 @@ import {
   saveFinal,
   saveJudge,
   saveMerge,
+  saveSnapshot,
   saveState,
   sha256,
+  snapshotPath,
 } from './store.ts';
 import { STATE_VERSION } from './types.ts';
 import type { JudgeId, JudgeVerdict, PriorState, RunState } from './types.ts';
@@ -38,21 +42,49 @@ export const EXIT = {
   WAITING: 5,
 } as const;
 
+/** Kept equal to package.json and .claude-plugin/plugin.json by `node scripts/sync-skills.mjs --check`. */
+export const VERSION = '0.2.0';
+
 const MIN_NODE = [22, 18] as const;
 
-const USAGE = `agent-jury - a review loop that ends
+/**
+ * How the user started the CLI, so the "Next:" hints can be pasted as they are:
+ * `agent-jury` after a global install, `node <path>/cli.ts` when run from a skill folder or a clone.
+ */
+function invocation(): string {
+  const entry = process.argv[1];
+  if (!entry || basename(entry) !== 'cli.ts') return 'agent-jury';
+  let rel = '';
+  try {
+    // Real paths on both sides: a temp folder on macOS or a linked skill folder would otherwise look "outside".
+    rel = relative(realpathSync(process.cwd()), realpathSync(entry));
+  } catch {
+    rel = relative(process.cwd(), entry);
+  }
+  const shown = (rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : entry).replaceAll('\\', '/');
+  return `node ${/\s/.test(shown) ? `"${shown}"` : shown}`;
+}
+
+let cmd = 'agent-jury';
+
+function usage(): string {
+  return `agent-jury - a review loop that ends (version ${VERSION})
 
 Usage:
-  agent-jury init   <run> --rubric <file> --artifact <file> [--rounds 3]
-  agent-jury prompt <run> [--judge A|B] [--path-only]
-  agent-jury record <run> --judge A|B [--file <reply>]    (the saved judge reply: a fenced JSON block or bare JSON; stdin without --file)
-  agent-jury merge  <run>
-  agent-jury status <run> [--json]
+  ${cmd} init   <run> --rubric <file> --artifact <file> [--rounds 3]
+  ${cmd} prompt <run> [--judge A|B] [--path-only]
+  ${cmd} record <run> --judge A|B [--file <reply>]    (the saved judge reply: a fenced JSON block or bare JSON; stdin without --file)
+  ${cmd} merge  <run>
+  ${cmd} status <run> [--json]
+  ${cmd} --version
 
 Every command accepts --dir <folder> (default: current folder). State lives in <dir>/.agent-jury/<run>/.
 Paths given to init are stored relative to <dir>, so a run folder can be shared without exposing your file system.
+prompt saves a copy of the artifact for the judge; record checks the judge's quotes against that copy.
 
-Exit codes: 0 PASS or done | 1 usage or invalid input | 2 NEEDS_WORK (fix, then next round) | 3 DISPUTED (a human decides) | 4 round limit reached without PASS (run closed, a human decides) | 5 waiting for judge B`;
+Exit codes: 0 PASS or done | 1 usage or invalid input | 2 NEEDS_WORK (fix, then next round) | 3 DISPUTED (a human decides) | 4 round limit reached without PASS (run closed, a human decides) | 5 waiting for judge B
+record exits 0 when the judge passed and 2 when it gave NEEDS_WORK; the run moves on only with merge.`;
+}
 
 class CliError extends Error {
   code: number;
@@ -83,6 +115,12 @@ function storedPath(base: string, p: string): string {
 
 function absPath(base: string, stored: string): string {
   return isAbsolute(stored) ? stored : resolve(base, stored);
+}
+
+/** Load a run, with a "create it" hint in the form the user started the CLI. */
+function load(base: string, run: string): RunState {
+  if (!runExists(base, run)) throw new CliError(`No run "${run}" in ${join(base, '.agent-jury')}. Create it with: ${cmd} init ${run} --rubric <file> --artifact <file>`);
+  return loadState(base, run);
 }
 
 function artifactText(base: string, state: RunState): string {
@@ -140,24 +178,28 @@ function cmdInit(run: string, opts: Record<string, string | undefined>, base: st
   console.log(`Rubric "${rubric.title}": ${rubric.criteria.length} criteria (${rubric.criteria.map((c) => c.id).join(', ')})`);
   console.log(`Artifact: ${state.artifactPath}`);
   console.log(`Max rounds: ${rounds}`);
-  console.log(`Next: agent-jury prompt ${run}   (give the output to a fresh judge)`);
+  console.log(`Next: ${cmd} prompt ${run}   (give the output to a fresh judge)`);
   return EXIT.OK;
 }
 
 function cmdPrompt(run: string, opts: Record<string, string | boolean | undefined>, base: string): number {
-  const state = loadState(base, run);
+  const state = load(base, run);
   assertOpen(state);
   const judge = judgeId((opts.judge as string | undefined) ?? 'A');
   if (judge === 'B') assertReadyForB(base, state);
+  const text = artifactText(base, state);
   const prompt = buildJudgePrompt({
     rubric: state.rubric,
     artifactPath: state.artifactPath,
-    artifactText: opts['path-only'] ? undefined : artifactText(base, state),
+    artifactText: opts['path-only'] ? undefined : text,
     round: state.round,
     maxRounds: state.maxRounds,
     judge,
     prior: priorFor(base, state),
   });
+  // The version this judge sees. record checks the judge's quotes against it, even when the
+  // author edits the file before recording.
+  saveSnapshot(base, run, state.round, judge, text);
   process.stdout.write(prompt + '\n');
   return EXIT.OK;
 }
@@ -165,28 +207,52 @@ function cmdPrompt(run: string, opts: Record<string, string | boolean | undefine
 /** Judge B is the confirmation step: it runs only after judge A passed this round. */
 function assertReadyForB(base: string, state: RunState): JudgeVerdict {
   const a = loadJudge(base, state.name, state.round, 'A');
-  if (!a) throw new CliError(`Judge B comes after judge A. Record judge A for round ${state.round} first: agent-jury prompt ${state.name}`);
-  if (a.verdict !== 'PASS') throw new CliError(`Judge A gave NEEDS_WORK in round ${state.round}. Merge, apply the fixes, and start the next round: agent-jury merge ${state.name}`);
+  if (!a) throw new CliError(`Judge B comes after judge A. Record judge A for round ${state.round} first: ${cmd} prompt ${state.name}`);
+  if (a.verdict !== 'PASS') throw new CliError(`Judge A gave NEEDS_WORK in round ${state.round}. Merge, apply the fixes, and start the next round: ${cmd} merge ${state.name}`);
   return a;
 }
 
 function readVerdictText(file: string | undefined): string {
-  if (file) return readFileSync(resolve(file), 'utf8');
+  if (file) {
+    const p = resolve(file);
+    if (!existsSync(p)) throw new CliError(`Reply file not found: ${p}`);
+    return decodeText(readFileSync(p));
+  }
   if (process.stdin.isTTY) throw new CliError('record reads the judge reply from --file <reply> (the saved reply: a fenced JSON block or bare JSON) or from stdin.');
-  return readFileSync(0, 'utf8');
+  return decodeText(readFileSync(0));
+}
+
+/** The artifact as the judge saw it: the copy `prompt` saved, or the current file when there is none. */
+function judgedArtifact(base: string, state: RunState, judge: JudgeId): string {
+  const current = artifactText(base, state);
+  const snapshot = loadSnapshot(base, state.name, state.round, judge);
+  if (snapshot === undefined) {
+    console.error(`Note: no copy of the artifact from "${cmd} prompt ${state.name}${judge === 'B' ? ' --judge B' : ''}" for this round; checking the evidence against the current file.`);
+    return current;
+  }
+  if (snapshot !== current) {
+    console.error(`Note: ${state.artifactPath} changed after the prompt was made. The evidence is checked against the version judge ${judge} saw (${snapshotPath(base, state.name, state.round, judge)}).`);
+  }
+  return snapshot;
 }
 
 function cmdRecord(run: string, opts: Record<string, string | undefined>, base: string): number {
-  const state = loadState(base, run);
+  const state = load(base, run);
   assertOpen(state);
   const judge = judgeId(opts.judge);
   if (judge === 'B') assertReadyForB(base, state);
   const text = readVerdictText(opts.file);
-  if (text.includes('�')) console.error('Warning: the reply contains replacement characters (�); the text was not read as UTF-8. On Windows, pass the reply with --file instead of piping it.');
+  if (text.includes('�')) {
+    console.error(
+      opts.file
+        ? 'Warning: the reply contains replacement characters (�); the file is neither UTF-8 nor UTF-16. Save the reply as UTF-8 and record it again.'
+        : 'Warning: the reply contains replacement characters (�); the text was not read as UTF-8. On Windows, pass the reply with --file instead of piping it.',
+    );
+  }
   const raw = extractJson(text);
   const { verdict, warnings } = validateVerdict(raw, state.rubric, { round: state.round, judge });
 
-  const artifact = artifactText(base, state);
+  const artifact = judgedArtifact(base, state, judge);
   const notes: string[] = [];
   for (const c of verdict.criteria) {
     if (c.result !== 'FAIL') continue;
@@ -219,20 +285,20 @@ function cmdRecord(run: string, opts: Record<string, string | undefined>, base: 
   if (fixes.length) console.log(`Fixes:\n${fixes.map((c) => `  - ${c.id}: ${c.fix}`).join('\n')}`);
   if (report.verdict.optional.length) console.log(`Optional (never blocks):\n  - ${report.verdict.optional.join('\n  - ')}`);
   for (const w of warnings) console.error(`Warning: ${w}`);
-  console.log(`Next: agent-jury merge ${run}`);
+  console.log(`Next: ${cmd} merge ${run}`);
   return report.verdict.verdict === 'PASS' ? EXIT.OK : EXIT.NEEDS_WORK;
 }
 
 function cmdMerge(run: string, base: string): number {
-  const state = loadState(base, run);
+  const state = load(base, run);
   assertOpen(state);
   const a = loadJudge(base, run, state.round, 'A');
-  if (!a) throw new CliError(`No judge A recorded for round ${state.round}. Run: agent-jury prompt ${run}, then record the reply.`);
+  if (!a) throw new CliError(`No judge A recorded for round ${state.round}. Run: ${cmd} prompt ${run}, then record the reply.`);
   const b = loadJudge(base, run, state.round, 'B');
   if (a.verdict === 'PASS' && !b) {
     console.log(`Round ${state.round}: judge A passed. Record judge B before merging:`);
-    console.log(`  agent-jury prompt ${run} --judge B   (a fresh context, ideally a different model)`);
-    console.log(`  agent-jury record ${run} --judge B --file reply.json`);
+    console.log(`  ${cmd} prompt ${run} --judge B   (a fresh context, ideally a different model)`);
+    console.log(`  ${cmd} record ${run} --judge B --file reply.json`);
     return EXIT.WAITING;
   }
   if (b && a.artifactSha256 && b.artifactSha256 && a.artifactSha256 !== b.artifactSha256) {
@@ -279,12 +345,12 @@ function cmdMerge(run: string, base: string): number {
   }
   state.round += 1;
   saveState(base, state);
-  console.log(`NEEDS_WORK. Apply the fixes to the artifact (point edits, not a rewrite), then:\n  agent-jury prompt ${run}   (round ${state.round})`);
+  console.log(`NEEDS_WORK. Apply the fixes to the artifact (point edits, not a rewrite), then:\n  ${cmd} prompt ${run}   (round ${state.round})`);
   return EXIT.NEEDS_WORK;
 }
 
 function cmdStatus(run: string, base: string, json: boolean): number {
-  const state = loadState(base, run);
+  const state = load(base, run);
   if (json) {
     const { rubric, ...rest } = state;
     console.log(JSON.stringify({ ...rest, criteria: rubric.criteria.map((c) => c.id) }, null, 2));
@@ -318,14 +384,23 @@ export function main(argv: string[]): number {
       'path-only': { type: 'boolean' },
       json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean', short: 'v' },
     },
   });
-  const [command, run] = positionals;
+  const [command, run, ...extra] = positionals;
+  if (values.version) {
+    console.log(VERSION);
+    return EXIT.OK;
+  }
   if (values.help || !command) {
-    console.log(USAGE);
+    console.log(usage());
     return values.help ? EXIT.OK : EXIT.USAGE;
   }
-  if (!run) throw new CliError(`"${command}" needs a run name.\n\n${USAGE}`);
+  if (!run) throw new CliError(`"${command}" needs a run name.\n\n${usage()}`);
+  if (extra.length) {
+    const hint = command === 'record' && !values.file ? ` To record a reply from a file, use --file ${extra[0]}.` : '';
+    throw new CliError(`Unexpected argument "${extra[0]}": "${command}" takes one run name.${hint}`);
+  }
   const base = resolve(values.dir ?? process.cwd());
 
   switch (command) {
@@ -341,7 +416,7 @@ export function main(argv: string[]): number {
     case 'status':
       return cmdStatus(run, base, Boolean(values.json));
     default:
-      throw new CliError(`Unknown command "${command}".\n\n${USAGE}`);
+      throw new CliError(`Unknown command "${command}".\n\n${usage()}`);
   }
 }
 
@@ -355,8 +430,12 @@ function isMain(): boolean {
   }
 }
 
-/** Run the CLI and turn any error into a message and an exit code. */
-export function run(argv: string[]): number {
+/**
+ * Run the CLI and turn any error into a message and an exit code. `invokedAs` is the command
+ * the "Next:" hints show; by default it follows how this process was started.
+ */
+export function run(argv: string[], invokedAs: string = invocation()): number {
+  cmd = invokedAs;
   try {
     return main(argv);
   } catch (err) {

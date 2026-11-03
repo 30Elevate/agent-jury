@@ -1,0 +1,18 @@
+{
+  // Type checking only. Node runs the .ts files directly (type stripping); nothing is compiled.
+  // CI: npm install --no-save typescript @types/node, then npx tsc. Neither is a dependency.
+  "compilerOptions": {
+    "noEmit": true,
+    "strict": true,
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "types": ["node"],
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}

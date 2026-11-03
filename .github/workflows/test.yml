@@ -1,4 +1,4 @@
-name: test
+﻿name: test
 
 on:
   push:
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node: ['22.18', '24']
     runs-on: ${{ matrix.os }}
     steps:
@@ -20,3 +20,14 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm test
       - run: npm run sync:check
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # Types are only checked here; Node runs the .ts files without TypeScript. --no-save keeps package.json free of dependencies.
+      - run: npm install --no-save --no-audit --no-fund typescript@5.9.3 @types/node@24
+      - run: npx tsc --noEmit --strict -p tsconfig.json
