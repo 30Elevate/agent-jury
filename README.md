@@ -46,7 +46,7 @@ what to do next.
 
 ## Install
 
-**Claude Code or Cowork (Anthropic's desktop agent), as a plugin:**
+**Claude Code or the Claude desktop app (Cowork), as a plugin:**
 
 ```bash
 /plugin marketplace add 30Elevate/agent-jury
@@ -77,7 +77,7 @@ npm install -g github:30Elevate/agent-jury
 agent-jury --version
 ```
 
-To pin a release, add its tag: `npm install -g github:30Elevate/agent-jury#v0.2.0`.
+To pin a release, add its tag: `npm install -g github:30Elevate/agent-jury#v0.2.1`.
 
 **No shell at all** (ChatGPT, Claude.ai, Gemini in a browser): [USE-ANYWHERE.md](USE-ANYWHERE.md)
 is the same protocol with the bookkeeping done by hand.

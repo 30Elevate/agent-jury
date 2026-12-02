@@ -43,7 +43,7 @@ export const EXIT = {
 } as const;
 
 /** Kept equal to package.json and .claude-plugin/plugin.json by `node scripts/sync-skills.mjs --check`. */
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 
 const MIN_NODE = [22, 18] as const;
 

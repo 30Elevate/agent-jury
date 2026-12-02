@@ -1,6 +1,6 @@
 {
   "name": "agent-jury",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A review loop that ends. Fresh judges, a fixed bar between rounds, two independent verdicts, and DISPUTED handed to a human. CLI in TypeScript with no dependencies, plus an Agent Skill for Claude Code, Codex, Gemini CLI and other agents.",
   "type": "module",
   "license": "MIT",

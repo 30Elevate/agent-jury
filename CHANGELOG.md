@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-12-02
+
+No change to the CLI or the skill.
+
+- README and `AGENTS.md` say "the Claude desktop app (Cowork)" where they said "Cowork", to match how Anthropic's plugin documentation names it now.
+- Plugin icon: a clean 512 px render, 246 KB instead of 831 KB.
+
 ## 0.2.0 - 2026-11-03
 
 Fixes to what the CLI accepts and checks, no change to the commands or the three rules.

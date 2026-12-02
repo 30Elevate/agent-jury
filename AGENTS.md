@@ -8,7 +8,7 @@ agent-jury is a review loop that ends. A draft is judged against an explicit rub
 
 ## How to use it
 
-- **As a Claude Code / Cowork plugin:** the skill in `skills/agent-jury/` becomes `/agent-jury:agent-jury`. Read its `SKILL.md`; the CLI is in `skills/agent-jury/scripts/cli.ts`.
+- **As a plugin in Claude Code or the Claude desktop app (Cowork):** the skill in `skills/agent-jury/` becomes `/agent-jury:agent-jury`. Read its `SKILL.md`; the CLI is in `skills/agent-jury/scripts/cli.ts`.
 - **As an Agent Skill in Codex, Gemini CLI and others:** `npx skills add 30Elevate/agent-jury`. The skill folder is self-contained.
 - **Without a shell:** follow `USE-ANYWHERE.md`, the same protocol with the register kept by hand.
 - **Just the CLI:** `node src/cli.ts --help` (Node 22.18 or newer). Tests: `npm test`.
